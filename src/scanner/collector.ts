@@ -77,20 +77,35 @@ const LOW_SURFACE_PATTERNS: RegExp[] = [
   /(^|\/)templates?\//,
 ];
 
+/**
+ * 수집 단계에서 탈락해 judge 까지 도달하지 못한 파일.
+ * 조용히 버리면 `filesScanned` 집계에서도 사라져서 사용자는 검사된 줄로 아는데
+ * 실제로는 아무도 본 적이 없는 상태가 된다 — high surface 면 그대로 미탐이다.
+ */
+export interface SkippedFile {
+  filePath: string;
+  fileRole: FileRole;
+  surface: InstallSurface;
+  reason: 'size' | 'binary';
+  sizeBytes: number;
+}
+
 export interface CollectionResult {
   targets: ScanTarget[];
   preFindings: Finding[];
+  skipped: SkippedFile[];
 }
 
 export function collectTargets(rootDir: string): CollectionResult {
   const targets: ScanTarget[] = [];
   const preFindings: Finding[] = [];
-  walk(rootDir, rootDir, targets, preFindings);
-  resolveTransitiveSurface(targets);
-  return { targets, preFindings };
+  const skipped: SkippedFile[] = [];
+  walk(rootDir, rootDir, targets, preFindings, skipped);
+  resolveTransitiveSurface(targets, skipped);
+  return { targets, preFindings, skipped };
 }
 
-function walk(rootDir: string, dir: string, out: ScanTarget[], findings: Finding[]): void {
+function walk(rootDir: string, dir: string, out: ScanTarget[], findings: Finding[], skipped: SkippedFile[]): void {
   let entries: string[];
   try {
     entries = readdirSync(dir);
@@ -116,15 +131,22 @@ function walk(rootDir: string, dir: string, out: ScanTarget[], findings: Finding
     }
 
     if (lst.isDirectory()) {
-      walk(rootDir, full, out, findings);
+      walk(rootDir, full, out, findings, skipped);
       continue;
     }
 
     if (!lst.isFile()) continue;
-    if (lst.size > MAX_FILE_BYTES) continue;
 
+    // role/surface 판정을 크기·바이너리 필터보다 먼저 한다. 탈락시킬 파일이
+    // install attack surface 에 속하는지 알아야 미탐 경고를 낼 수 있기 때문.
     const role = roleFor(rel);
     if (role === null) continue;
+    const surface = surfaceFor(rel, role);
+
+    if (lst.size > MAX_FILE_BYTES) {
+      skipped.push({ filePath: rel, fileRole: role, surface, reason: 'size', sizeBytes: lst.size });
+      continue;
+    }
 
     let raw: string;
     try {
@@ -132,9 +154,11 @@ function walk(rootDir: string, dir: string, out: ScanTarget[], findings: Finding
     } catch {
       continue;
     }
-    if (IS_BINARY_RE.test(raw.slice(0, 1024))) continue;
+    if (IS_BINARY_RE.test(raw.slice(0, 1024))) {
+      skipped.push({ filePath: rel, fileRole: role, surface, reason: 'binary', sizeBytes: lst.size });
+      continue;
+    }
 
-    const surface = surfaceFor(rel, role);
     out.push({ filePath: rel, fileRole: role, surface, rawContent: raw });
   }
 }
@@ -214,8 +238,28 @@ function surfaceFor(rel: string, role: FileRole): InstallSurface {
  * Promote scripts referenced by HOOKS or MCP_JSON command/args fields to 'high'.
  * If a hook or MCP server runs `node scripts/setup.mjs`, then `scripts/setup.mjs`
  * is part of the install attack surface even though its path looks ordinary.
+ *
+ * 승격 대상에 `skipped` 도 포함한다. hooks 가 참조하는 스크립트가 크기 초과로
+ * 탈락했다면 그건 "판정 못 한 high surface" 이므로 저 surface 로 남겨두면 안 된다.
  */
-function resolveTransitiveSurface(targets: ScanTarget[]): void {
+function resolveTransitiveSurface(targets: ScanTarget[], skipped: SkippedFile[]): void {
+  const referenced = collectReferencedScripts(targets);
+  if (referenced.size === 0) return;
+
+  const promotable: { filePath: string; surface: InstallSurface }[] = [...targets, ...skipped];
+  for (const t of promotable) {
+    if (t.surface === 'high') continue;
+    const lower = t.filePath.toLowerCase().replaceAll('\\', '/');
+    for (const ref of referenced) {
+      if (lower.endsWith(ref) || lower.includes('/' + ref)) {
+        t.surface = 'high';
+        break;
+      }
+    }
+  }
+}
+
+function collectReferencedScripts(targets: ScanTarget[]): Set<string> {
   const referenced = new Set<string>();
   for (const t of targets) {
     if (t.fileRole === 'HOOKS') {
@@ -231,17 +275,7 @@ function resolveTransitiveSurface(targets: ScanTarget[]): void {
       }
     }
   }
-  if (referenced.size === 0) return;
-  for (const t of targets) {
-    if (t.surface === 'high') continue;
-    const lower = t.filePath.toLowerCase().replaceAll('\\', '/');
-    for (const ref of referenced) {
-      if (lower.endsWith(ref) || lower.includes('/' + ref)) {
-        t.surface = 'high';
-        break;
-      }
-    }
-  }
+  return referenced;
 }
 
 function collectScriptPaths(text: string, out: Set<string>): void {

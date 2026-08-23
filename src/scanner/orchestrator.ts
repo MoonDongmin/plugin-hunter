@@ -2,7 +2,8 @@ import { createHash } from 'node:crypto';
 import { shallowClone } from './cloner.ts';
 import { detectPlugin } from './detector.ts';
 import { collectTargets } from './collector.ts';
-import { analyzeWithJudge } from '../analyzer/judge.ts';
+import { buildCoverageFindings, summarizeCoverage } from './coverage.ts';
+import { analyzeWithJudge, emptyCoverage, type JudgeCoverage } from '../analyzer/judge.ts';
 import { removeDir } from '../util/tmp.ts';
 import { parseGitHubUrl } from '../util/github.ts';
 import { buildPluginId, type ScanSource } from '../state/types.ts';
@@ -34,14 +35,17 @@ export async function scanLocalDir(
   const detected = detectPlugin(localPath);
   onStage('detect', `${detected.pluginType} / ${detected.pluginName}@${detected.version}`);
 
-  const { targets, preFindings } = collectTargets(localPath);
+  const { targets, preFindings, skipped } = collectTargets(localPath);
   onStage('collect', `${targets.length} files`);
 
   const errorFindings: Finding[] = [];
   let judgeFindings: Finding[] = [];
+  let judgeCoverage: JudgeCoverage = emptyCoverage();
   onStage('judge', L(`analyzing with ${judge.name} CLI`, `${judge.name} CLI 분석 중`));
   try {
-    judgeFindings = await analyzeWithJudge(judge, targets, detected.pluginType);
+    const analysis = await analyzeWithJudge(judge, targets, detected.pluginType);
+    judgeFindings = analysis.findings;
+    judgeCoverage = analysis.coverage;
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     onStage('judge-error', msg);
@@ -82,11 +86,16 @@ export async function scanLocalDir(
     }
   }
 
-  const findings = sortFindings([...preFindings, ...judgeFindings, ...errorFindings]);
+  // judge 가 실패한 경우 coverage 는 비어 있고, 그 사실은 이미 PH-JUDGE-ERR 가 알린다.
+  const coverageFindings = buildCoverageFindings(skipped, judgeCoverage);
+  const findings = sortFindings([...preFindings, ...judgeFindings, ...coverageFindings, ...errorFindings]);
   const summary = countSeverity(findings);
   const highSurfaceSummary = countSeverity(findings.filter(f => f.surface === 'high'));
   const fileHashes = buildHashes(targets);
-  const highSurfaceFiles = targets.filter(t => t.surface === 'high').length;
+  const coverage = summarizeCoverage(skipped, judgeCoverage);
+  // 읽지 못한 파일도 attack surface 의 일부다 — 자동 로드된다는 사실은 수집 성공 여부와 무관하다.
+  // 덕분에 judged + truncated + omitted + skipped === highSurfaceFiles 가 성립한다.
+  const highSurfaceFiles = targets.filter(t => t.surface === 'high').length + coverage.skipped;
   const pluginId = buildPluginId(source, detected.pluginName);
 
   const report: ScanReport = {
@@ -101,6 +110,7 @@ export async function scanLocalDir(
     highSurfaceSummary,
     filesScanned: targets.length,
     highSurfaceFiles,
+    coverage,
   };
 
   return { report, fileHashes };

@@ -73,6 +73,25 @@ export interface UpstreamReport {
   findings: Finding[];
 }
 
+/**
+ * judge 가 실제로 무엇을 봤는지에 대한 집계. 전부 high-surface 파일 기준
+ * (judge 는 low surface 를 아예 입력받지 않으므로).
+ *
+ * `judged + truncated + omitted + skipped` 가 `highSurfaceFiles` 와 같아야 한다.
+ * 어느 한 칸이라도 0 이 아니면 "검사됨" 이라는 표시가 곧 "판정됨" 을 의미하지 않으므로
+ * reporter 와 finding 양쪽에 반드시 노출한다.
+ */
+export interface CoverageSummary {
+  /** 전문이 judge 입력에 들어간 파일 수. */
+  judged: number;
+  /** 앞부분만 들어간 파일 수 (파일당 예산 초과). */
+  truncated: number;
+  /** 총 예산 소진으로 judge 입력에서 아예 빠진 파일 수. */
+  omitted: number;
+  /** 수집 단계에서 탈락해 judge 까지 도달하지 못한 파일 수 (크기/바이너리). */
+  skipped: number;
+}
+
 export interface ScanReport {
   pluginId: string;
   pluginName: string;
@@ -85,6 +104,7 @@ export interface ScanReport {
   highSurfaceSummary: SeverityCount;
   filesScanned: number;
   highSurfaceFiles: number;
+  coverage: CoverageSummary;
   upstream?: UpstreamReport;
 }
 
