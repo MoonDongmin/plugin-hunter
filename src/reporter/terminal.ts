@@ -1,4 +1,4 @@
-import type { Finding, InstallSurface, ScanReport, Severity, UpstreamReport } from '../rules/types.ts';
+import type { CoverageSummary, Finding, InstallSurface, ScanReport, Severity, UpstreamReport } from '../rules/types.ts';
 import type { ScanSource } from '../state/types.ts';
 import {
   alignColumns,
@@ -58,6 +58,7 @@ export function renderReport(report: ScanReport, version: string): string {
       `${report.filesScanned} scanned · install attack surface ${c.bold(String(report.highSurfaceFiles))}`,
       `${report.filesScanned}개 검사 · 설치 공격면 ${c.bold(String(report.highSurfaceFiles))}개`,
     )],
+    [c.dim(L('judged', '판정')), describeCoverage(report.coverage)],
   ];
   for (const line of alignColumns(meta, 2)) out.push('  ' + line);
   out.push('');
@@ -110,6 +111,23 @@ export function renderReport(report: ScanReport, version: string): string {
   out.push(...nextSteps(report, unsafe));
 
   return out.join('\n');
+}
+
+/**
+ * 판정 커버리지 한 줄. 전부 판정된 정상 케이스에서는 숫자 하나만 나오고,
+ * 누락이 있을 때만 항목이 추가되어 눈에 걸리게 한다.
+ */
+function describeCoverage(cov: CoverageSummary): string {
+  const complete = cov.truncated === 0 && cov.omitted === 0 && cov.skipped === 0;
+  if (complete) {
+    return L(`${cov.judged} of ${cov.judged} analyzed by judge`, `공격면 ${cov.judged}개 전부 judge 판정`);
+  }
+
+  const parts = [L(`${cov.judged} full`, `${cov.judged}개 전문`)];
+  if (cov.truncated > 0) parts.push(c.yellow(L(`${cov.truncated} partial`, `${cov.truncated}개 일부만`)));
+  if (cov.omitted > 0) parts.push(c.boldYellow(L(`${cov.omitted} not sent`, `${cov.omitted}개 미전달`)));
+  if (cov.skipped > 0) parts.push(c.boldYellow(L(`${cov.skipped} not read`, `${cov.skipped}개 미수집`)));
+  return parts.join(c.dim(' · '));
 }
 
 function verdictBanner(report: ScanReport, unsafe: boolean, width: number): string {
@@ -167,6 +185,27 @@ function verdictBanner(report: ScanReport, unsafe: boolean, width: number): stri
       width,
     });
   }
+  // 판정 못 한 attack surface 가 남아 있으면 "안전" 이라고 단정하지 않는다.
+  // verdict 자체는 뒤집지 않는다 (CI gate 와 exit code 계약 유지) — 대신 근거의 범위를 밝힌다.
+  const unanalyzed = report.coverage.omitted + report.coverage.skipped;
+  if (unanalyzed > 0) {
+    return box({
+      title: `${badge('NO FINDINGS', 'warn')}  ${L('partial coverage — verify before installing', '부분 검사 — 설치 전 직접 확인')}`,
+      lines: [
+        `${c.bold(report.pluginName)} ${c.dim('v' + report.pluginVersion)} ${c.dim('·')} ${c.dim(report.pluginType)}`,
+        '',
+        L(
+          `${c.yellow(icon.warn)} ${c.bold(String(unanalyzed))} of ${c.bold(String(report.highSurfaceFiles))} install-surface file(s) were ${c.bold('never analyzed')}.`,
+          `${c.yellow(icon.warn)} 설치 공격면 ${c.bold(String(report.highSurfaceFiles))}개 중 ${c.bold(String(unanalyzed))}개가 ${c.bold('분석되지 않았습니다')}.`,
+        ),
+        `  ${c.dim(L('No critical/high findings, but that is not a clean verdict.', 'critical/high finding 은 없으나 안전 판정은 아닙니다.'))}`,
+        `  ${c.dim(L('See PH-COV-* below.', '아래 PH-COV-* 를 확인하세요.'))}`,
+      ],
+      kind: 'warn',
+      width,
+    });
+  }
+
   return box({
     title: `${badge('SAFE', 'safe')}  ${L('OK to install', '설치 가능')}`,
     lines: [

@@ -39,7 +39,7 @@ export async function compareUpstream(
   const findings: Finding[] = [];
 
   try {
-    const judgeFindings = await analyzeWithJudge(judge, highTargets, pluginType);
+    const { findings: judgeFindings } = await analyzeWithJudge(judge, highTargets, pluginType);
     for (const f of judgeFindings) {
       findings.push({ ...f, origin: 'upstream' });
     }
